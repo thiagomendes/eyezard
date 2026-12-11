@@ -1,5 +1,5 @@
 import { createServer } from "node:http";
-import { loadConfig } from "./config.js";
+import { loadConfig, providerTarget } from "./config.js";
 import { createHandler } from "./app.js";
 
 const config = loadConfig();
@@ -16,6 +16,6 @@ const server = createServer((req, res) => {
 });
 
 server.listen(config.port, () => {
-  const ready = Boolean(config.openaiApiKey && config.appSecret);
-  console.log(`[server] eyezard token service on :${config.port} (configured=${ready}, model=${config.defaultModel})`);
+  const ready = Boolean(providerTarget(config) && config.appSecret);
+  console.log(`[server] eyezard token service on ${config.port} (provider=${config.provider}, configured=${ready}, model=${config.defaultModel})`);
 });

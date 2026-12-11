@@ -92,6 +92,8 @@ openssl rand -hex 32
 Esse mesmo valor vai na Azure (3.3) e no GitHub (5). É ele que impede que qualquer pessoa use o seu backend.
 
 ### 3.2 Criar o Web App
+Se a assinatura não tiver cota para um App Service novo, há dois caminhos: escolher o **plano que você já tem** (se for Linux, não pede cota nova) ou usar o **Container Apps** do passo 3.5 no lugar dos passos 3.2 a 3.4.
+
 Portal da Azure > **Criar um recurso** > **Aplicativo Web**:
 - Grupo de recursos: novo, `eyezard-rg`
 - Nome: por exemplo `eyezard-api` (vira a variável `AZURE_WEBAPP_NAME`)
@@ -116,6 +118,31 @@ Salve. Em **Configurações** > **Configuração**, deixe **Somente HTTPS** liga
 ### 3.4 Credencial de deploy e domínio
 - **Visão geral** > **Baixar perfil de publicação**. O conteúdo do arquivo inteiro vira o secret `AZURE_WEBAPP_PUBLISH_PROFILE`.
 - **Visão geral** > **Domínio padrão** (algo como `eyezard-api-xxxx.brazilsouth-01.azurewebsites.net`). Ele vira o secret `EYEZARD_BACKEND_HOST` e a variável `AZURE_WEBAPP_HOST`.
+
+### 3.5 Alternativa: Azure Container Apps
+Roda o mesmo backend como contêiner, no plano de consumo, que desliga quando ninguém usa. A imagem é publicada pelo próprio GitHub em `ghcr.io/thiagomendes/eyezard-backend`.
+
+1. **Publicar a imagem:** no GitHub, **Actions** > **Backend** > **Run workflow**. O job **image** publica a imagem.
+2. **Deixar a imagem pública:** no seu perfil do GitHub > **Packages** > `eyezard-backend` > **Package settings** > **Change visibility** > **Public**. Ela só tem o código, que já é público. Nenhuma chave vai na imagem.
+3. **Criar o app:** Portal da Azure > **Criar um recurso** > **Aplicativo de Contêiner**:
+   - Grupo de recursos `eyezard-rg`, nome `eyezard-api`, região Brazil South, ambiente novo no plano **Consumo**.
+   - Aba **Contêiner**: desmarque a imagem de início rápido. Origem: **Docker Hub ou outros registros**, tipo **Público**, servidor `ghcr.io`, imagem `thiagomendes/eyezard-backend:latest`. CPU 0,25 e memória 0,5 Gi bastam.
+   - Na mesma aba, em **Variáveis de ambiente**, coloque as do passo 3.3 (ou do 2.1, se o modelo roda na Azure).
+   - Aba **Entrada**: habilitada, tráfego de qualquer lugar, porta de destino **8080**.
+4. **Endereço:** **Visão geral** > **URL do aplicativo**, sem o `https://`, vira o secret `EYEZARD_BACKEND_HOST`.
+
+Com escala mínima 0, a primeira chamada depois de um tempo parado leva alguns segundos a mais.
+
+Deploy automático (opcional): sem ele, para atualizar o backend você cria uma revisão nova em **Revisões**, que puxa a imagem `latest`. Para o GitHub fazer isso sozinho, rode no **Cloud Shell** do portal:
+
+```bash
+az ad sp create-for-rbac --name eyezard-github --role contributor \
+  --scopes $(az group show -n eyezard-rg --query id -o tsv) --json-auth
+```
+
+O JSON que sair vira o secret `AZURE_CREDENTIALS`. Ele dá acesso só ao grupo `eyezard-rg`. Depois crie as variáveis `AZURE_CONTAINERAPP_NAME` (`eyezard-api`) e `AZURE_RESOURCE_GROUP` (`eyezard-rg`) no passo 5.
+
+Nesse caminho, ignore `AZURE_WEBAPP_PUBLISH_PROFILE`, `AZURE_WEBAPP_NAME` e `AZURE_WEBAPP_HOST`.
 
 ---
 
@@ -143,9 +170,10 @@ No repo: **Settings** > **Secrets and variables** > **Actions**.
 | `APP_STORE_CONNECT_KEY_ID` | Key ID (1.4) | TestFlight |
 | `APP_STORE_CONNECT_ISSUER_ID` | Issuer ID (1.4) | TestFlight |
 | `APP_STORE_CONNECT_KEY_P8` | conteúdo do `.p8`, inteiro, com as linhas `BEGIN`/`END` | TestFlight |
-| `EYEZARD_BACKEND_HOST` | domínio padrão da Azure, sem `https://` (3.4) | app já vir configurado |
+| `EYEZARD_BACKEND_HOST` | domínio padrão do App Service (3.4) ou URL do Container App (3.5), sem `https://` | app já vir configurado |
 | `EYEZARD_APP_SECRET` | o valor do 3.1 | app já vir configurado |
-| `AZURE_WEBAPP_PUBLISH_PROFILE` | conteúdo do perfil de publicação (3.4) | deploy na Azure |
+| `AZURE_WEBAPP_PUBLISH_PROFILE` | conteúdo do perfil de publicação (3.4) | deploy no App Service |
+| `AZURE_CREDENTIALS` | JSON do `az ad sp create-for-rbac` (3.5) | deploy automático no Container Apps |
 | `META_APP_ID` | opcional (4.2) | |
 | `META_CLIENT_TOKEN` | opcional (4.2) | |
 
@@ -153,8 +181,10 @@ No repo: **Settings** > **Secrets and variables** > **Actions**.
 
 | Nome | Valor |
 | --- | --- |
-| `AZURE_WEBAPP_NAME` | nome do Web App (3.2) |
+| `AZURE_WEBAPP_NAME` | nome do Web App (3.2), se usar App Service |
 | `AZURE_WEBAPP_HOST` | domínio padrão (3.4), usado no health check |
+| `AZURE_CONTAINERAPP_NAME` | nome do Container App (3.5), se usar Container Apps |
+| `AZURE_RESOURCE_GROUP` | `eyezard-rg` (3.5) |
 | `EYEZARD_BUNDLE_ID` | só se não usar `dev.tmdevlab.eyezard` |
 
 Se preferir não embutir o segredo no build, deixe `EYEZARD_APP_SECRET` e `EYEZARD_BACKEND_HOST` fora do GitHub e digite os dois em **Ajustes** dentro do app (o segredo fica no Keychain).
@@ -192,4 +222,5 @@ Daí em diante, cada push no `main` que mexe em `ios/` ou `backend/` publica soz
 | "O serviço de voz recusou a conexão" com `OperationNotSupported` | a implantação não é de um modelo realtime, ou o nome não bate com `AZURE_DEPLOYMENT_*` |
 | Áudio sai pelo iPhone e não pelos óculos | os óculos não estão conectados como fone Bluetooth; confira em Ajustes > Bluetooth |
 | "Olhar" diz que a câmera não foi liberada | toque em **Câmera** no app para autorizar pelo Meta AI |
-| Logs do backend | Azure > Web App > **Fluxo de log** |
+| Logs do backend | App Service: **Fluxo de log**. Container Apps: **Monitoramento** > **Fluxo de log** |
+| Container App não sobe com erro de imagem | a imagem no GitHub ainda está privada (3.5, item 2) |

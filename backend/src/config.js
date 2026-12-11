@@ -45,7 +45,9 @@ export function loadConfig(env = process.env) {
   const transcribeRaw = env.TRANSCRIBE_MODEL || transcribeDefault;
   return {
     provider,
-    port: Number.parseInt(env.PORT || "8080", 10),
+    // A number on Linux and in containers. On Windows App Service PORT is a
+    // named pipe, which node's listen() also accepts as a string.
+    port: /^\d+$/.test(env.PORT || "") ? Number(env.PORT) : (env.PORT || 8080),
     openaiApiKey: env.OPENAI_API_KEY || "",
     openaiBaseUrl: (env.OPENAI_BASE_URL || "https://api.openai.com/v1").replace(/\/+$/, ""),
     azureEndpoint: cleanEndpoint(env.AZURE_OPENAI_ENDPOINT),
