@@ -41,6 +41,10 @@ final class ConversationController: ObservableObject {
     glasses.onSessionEvent = { [weak self] event in
       self?.handleGlasses(event)
     }
+    glasses.onSessionProblem = { [weak self] message in
+      guard let self, self.isActive else { return }
+      self.append(.system, "Óculos: \(message)")
+    }
   }
 
   var isActive: Bool {

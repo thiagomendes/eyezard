@@ -5,6 +5,10 @@ import MWDATCore
 enum GlassesError: LocalizedError {
   case notRegistered
   case noSession
+  case noDevice
+  case paused
+  case session(String)
+  case sessionTimeout(String)
   case cameraPermission
   case cameraUnavailable
   case stream(String)
@@ -14,6 +18,10 @@ enum GlassesError: LocalizedError {
     switch self {
     case .notRegistered: return "O app ainda não está conectado aos óculos pelo Meta AI."
     case .noSession: return "Os óculos não estão com uma sessão ativa."
+    case .noDevice: return "Nenhum par de óculos aparece no Meta AI. Confira se estão ligados, abertos e perto do iPhone."
+    case .paused: return "Os óculos estão em pausa. Toque neles para retomar e tente de novo."
+    case .session(let detail): return detail
+    case .sessionTimeout(let state): return "Os óculos não abriram a sessão a tempo (estado: \(state)). Confira se estão ligados, abertos e perto do iPhone."
     case .cameraPermission: return "A câmera dos óculos ainda não foi liberada para o Eyezard."
     case .cameraUnavailable: return "Não consegui ligar a câmera dos óculos."
     case .stream(let detail): return "Erro na câmera dos óculos: \(detail)"
@@ -38,14 +46,22 @@ final class GlassesManager: ObservableObject {
   @Published private(set) var sessionState: DeviceSessionState?
   @Published private(set) var cameraGranted = false
   @Published var lastError: String?
+  /// Why the last device session failed, in Portuguese, for the glasses card.
+  @Published private(set) var sessionProblem: String?
 
   /// Called on the main actor when the glasses pause, resume or end the session.
   var onSessionEvent: ((SessionEvent) -> Void)?
+  /// Called on the main actor with a new session problem, for the transcript.
+  var onSessionProblem: ((String) -> Void)?
 
   private let wearables: any WearablesInterface
   private var session: DeviceSession?
-  private var selector: AutoDeviceSelector?
+  private var selector: SpecificDeviceSelector?
   private var sessionTask: Task<Void, Never>?
+  private var errorTask: Task<Void, Never>?
+  /// True once the current session has reached .started. A stop before that is
+  /// a failed start, not the user folding the glasses.
+  private var sessionReachedStart = false
   private var observers: [Task<Void, Never>] = []
 
   init() {
@@ -71,6 +87,7 @@ final class GlassesManager: ObservableObject {
   deinit {
     observers.forEach { $0.cancel() }
     sessionTask?.cancel()
+    errorTask?.cancel()
   }
 
   var isRegistered: Bool { registrationState == .registered }
@@ -130,62 +147,183 @@ final class GlassesManager: ObservableObject {
 
   // MARK: - Device session
 
-  /// Starts a device session. It carries no stream of its own; we use it to
-  /// learn when the user taps (pause) or folds the glasses (stop), and to
-  /// attach the camera on demand.
+  /// Starts a device session on a named pair of glasses. It carries no stream
+  /// of its own; we use it to learn when the user taps (pause) or folds the
+  /// glasses (stop), and to attach the camera on demand.
+  ///
+  /// The pair is named with SpecificDeviceSelector because AutoDeviceSelector
+  /// fills its device asynchronously, so one built at the moment of the call is
+  /// often empty and the session never starts (Meta's BirdSpotter sample notes
+  /// the same race). Failures arrive on errorStream, not from start().
   func startSession() {
     guard isRegistered, session == nil else { return }
+    guard let device = preferredDeviceIdentifier() else {
+      report(GlassesError.noDevice.localizedDescription)
+      return
+    }
+    sessionProblem = nil
     do {
-      let selector = AutoDeviceSelector(wearables: wearables)
+      let selector = SpecificDeviceSelector(device: device)
       let session = try wearables.createSession(deviceSelector: selector)
       self.selector = selector
       self.session = session
+      sessionReachedStart = false
       observe(session)
       try session.start()
     } catch {
-      lastError = String(describing: error)
-      session = nil
-      selector = nil
-      sessionState = nil
+      report(Self.describe(error))
+      teardown()
     }
   }
 
   func stopSession() {
+    session?.stop()
+    teardown()
+  }
+
+  private func teardown() {
     sessionTask?.cancel()
     sessionTask = nil
-    session?.stop()
+    errorTask?.cancel()
+    errorTask = nil
     session = nil
     selector = nil
     sessionState = nil
+    sessionReachedStart = false
+  }
+
+  /// The paired glasses most likely to answer: connected and worn first.
+  private func preferredDeviceIdentifier() -> DeviceIdentifier? {
+    func rank(_ device: Device) -> Int {
+      if device.linkState == .connected && device.donState == .donned { return 0 }
+      if device.linkState == .connected { return 1 }
+      if device.compatibility() == .compatible { return 2 }
+      return 3
+    }
+    let devices = wearables.devices.compactMap { wearables.deviceForIdentifier($0) }
+    return devices.min { rank($0) < rank($1) }?.identifier
+  }
+
+  private func report(_ message: String) {
+    guard message != sessionProblem else { return }
+    sessionProblem = message
+    onSessionProblem?(message)
   }
 
   private func observe(_ session: DeviceSession) {
     let states = session.stateStream()
+    let errors = session.errorStream()
     sessionTask?.cancel()
+    errorTask?.cancel()
     sessionTask = Task { [weak self] in
       var wasPaused = false
       for await state in states {
-        guard let self, !Task.isCancelled else { return }
+        guard let self, !Task.isCancelled, self.session === session else { return }
         self.sessionState = state
         switch state {
         case .paused:
           wasPaused = true
           self.onSessionEvent?(.paused)
         case .started:
+          self.sessionReachedStart = true
+          self.sessionProblem = nil
           if wasPaused {
             wasPaused = false
             self.onSessionEvent?(.resumed)
           }
         case .stopped:
+          let wasStarted = self.sessionReachedStart
+          self.errorTask?.cancel()
+          self.errorTask = nil
           self.session = nil
           self.selector = nil
-          self.onSessionEvent?(.stopped)
+          self.sessionReachedStart = false
+          if wasStarted {
+            self.onSessionEvent?(.stopped)
+          } else if self.sessionProblem == nil {
+            self.report("Os óculos encerraram a sessão antes de abrir.")
+          }
           return
         default:
           break
         }
       }
     }
+    errorTask = Task { [weak self] in
+      for await error in errors {
+        guard let self, !Task.isCancelled, self.session === session else { return }
+        // A compatibility warning only; the session carries on (SDK changelog).
+        if error == .dwaOutOfStuRange { continue }
+        self.report(Self.describe(error))
+      }
+    }
+  }
+
+  /// Returns a started session, starting or restarting one if needed, and
+  /// waits for the glasses to answer.
+  private func readySession(timeout: TimeInterval = 12) async throws -> DeviceSession {
+    if let session {
+      switch session.state {
+      case .started:
+        return session
+      case .paused:
+        throw GlassesError.paused
+      case .stopping, .stopped:
+        teardown()
+      default:
+        // Stuck in idle/starting after an error: start over on a fresh session.
+        if sessionProblem != nil { stopSession() }
+      }
+    }
+    if session == nil {
+      startSession()
+      guard session != nil else {
+        throw sessionProblem.map(GlassesError.session) ?? GlassesError.noSession
+      }
+    }
+    let deadline = Date().addingTimeInterval(timeout)
+    while Date() < deadline {
+      try await Task.sleep(nanoseconds: 200_000_000)
+      guard let current = session else {
+        throw sessionProblem.map(GlassesError.session) ?? GlassesError.noSession
+      }
+      switch current.state {
+      case .started: return current
+      case .paused: throw GlassesError.paused
+      default: break
+      }
+      if let problem = sessionProblem { throw GlassesError.session(problem) }
+    }
+    throw GlassesError.sessionTimeout(session?.state.description ?? "sem sessão")
+  }
+
+  /// Turns an SDK error into a short Portuguese sentence, keeping the SDK's
+  /// own name for it so a screenshot is enough to diagnose.
+  private static func describe(_ error: Error) -> String {
+    guard let error = error as? DeviceSessionError else {
+      return "Erro na sessão dos óculos: \(error.localizedDescription)"
+    }
+    let code = String(describing: error)
+    let text: String
+    switch error {
+    case .noEligibleDevice:
+      text = "Nenhum par de óculos disponível para a sessão. Confira se estão ligados, abertos e perto do iPhone."
+    case .notRegistered:
+      text = "O app não está conectado aos óculos pelo Meta AI."
+    case .datAppOnTheGlassesUpdateRequired:
+      text = "Os óculos precisam de uma atualização pelo app Meta AI."
+    case .insufficientSDKVersion:
+      text = "Esta versão do Eyezard ficou velha para os óculos. Precisa de um build novo."
+    case .thermalCritical, .thermalEmergency:
+      text = "Os óculos estão quentes demais para usar a câmera agora."
+    case .batteryCritical, .peakPowerShutdown:
+      text = "A bateria dos óculos está baixa demais para a câmera."
+    case .dwaOutOfStuRange:
+      text = "Os óculos sugerem uma atualização, mas seguem funcionando."
+    default:
+      text = "Os óculos recusaram a sessão."
+    }
+    return "\(text) (\(code))"
   }
 
   // MARK: - Photo
@@ -194,7 +332,7 @@ final class GlassesManager: ObservableObject {
   /// session, waits for the stream, captures, then detaches the camera.
   func capturePhoto(timeout: TimeInterval = 15) async throws -> Data {
     guard isRegistered else { throw GlassesError.notRegistered }
-    guard let session, session.state == .started else { throw GlassesError.noSession }
+    let session = try await readySession()
     let status = try await wearables.checkPermissionStatus(.camera)
     guard status == .granted else {
       cameraGranted = false

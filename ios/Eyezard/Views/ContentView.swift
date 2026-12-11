@@ -61,7 +61,7 @@ struct ContentView: View {
           .frame(maxWidth: .infinity)
       }
       .buttonStyle(.bordered)
-      .disabled(!glasses.hasActiveSession || conversation.isLooking)
+      .disabled(!glasses.isRegistered || conversation.isLooking)
     }
   }
 
@@ -153,6 +153,9 @@ private struct GlassesCard: View {
       VStack(alignment: .leading, spacing: 2) {
         Text(title).font(.subheadline.weight(.semibold))
         Text(detail).font(.caption).foregroundStyle(.secondary)
+        if glasses.isRegistered, let problem = glasses.sessionProblem {
+          Text(problem).font(.caption).foregroundStyle(.orange)
+        }
       }
       Spacer()
       action
