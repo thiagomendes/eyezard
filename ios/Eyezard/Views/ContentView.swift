@@ -184,6 +184,15 @@ private struct GlassesCard: View {
   }
 
   @ViewBuilder private var action: some View {
+    if glasses.isRegistered, glasses.pendingUpdate != nil {
+      Button("Atualizar") { Task { await glasses.openPendingUpdate() } }
+        .buttonStyle(.borderedProminent)
+    } else {
+      registrationAction
+    }
+  }
+
+  @ViewBuilder private var registrationAction: some View {
     switch glasses.registrationState {
     case .available:
       Button("Conectar") { Task { await glasses.connect() } }

@@ -35,6 +35,12 @@ enum GlassesError: LocalizedError {
 /// on-demand photo capture.
 @MainActor
 final class GlassesManager: ObservableObject {
+  /// What Meta AI has to update before the glasses accept a session.
+  enum PendingUpdate {
+    case glassesApp
+    case firmware
+  }
+
   enum SessionEvent {
     case paused
     case resumed
@@ -48,6 +54,8 @@ final class GlassesManager: ObservableObject {
   @Published var lastError: String?
   /// Why the last device session failed, in Portuguese, for the glasses card.
   @Published private(set) var sessionProblem: String?
+  /// Set when the glasses refuse sessions until Meta AI updates them.
+  @Published private(set) var pendingUpdate: PendingUpdate?
 
   /// Called on the main actor when the glasses pause, resume or end the session.
   var onSessionEvent: ((SessionEvent) -> Void)?
@@ -162,6 +170,11 @@ final class GlassesManager: ObservableObject {
       return
     }
     sessionProblem = nil
+    if wearables.deviceForIdentifier(device)?.compatibility() == .deviceUpdateRequired {
+      pendingUpdate = .firmware
+      report("Os óculos precisam de uma atualização de software. Toque em Atualizar para abrir no Meta AI.")
+      return
+    }
     do {
       let selector = SpecificDeviceSelector(device: device)
       let session = try wearables.createSession(deviceSelector: selector)
@@ -171,8 +184,23 @@ final class GlassesManager: ObservableObject {
       observe(session)
       try session.start()
     } catch {
-      report(Self.describe(error))
+      note(error)
       teardown()
+    }
+  }
+
+  /// Opens the Meta AI screen that installs what the glasses asked for.
+  func openPendingUpdate() async {
+    do {
+      switch pendingUpdate ?? .glassesApp {
+      case .firmware: try await wearables.openFirmwareUpdate()
+      case .glassesApp: try await wearables.openDATGlassesAppUpdate()
+      }
+      // Whatever happens in Meta AI, the next session start checks again.
+      pendingUpdate = nil
+      sessionProblem = nil
+    } catch {
+      lastError = "Não consegui abrir a atualização no Meta AI: \(error.localizedDescription)"
     }
   }
 
@@ -202,6 +230,13 @@ final class GlassesManager: ObservableObject {
     }
     let devices = wearables.devices.compactMap { wearables.deviceForIdentifier($0) }
     return devices.min { rank($0) < rank($1) }?.identifier
+  }
+
+  private func note(_ error: Error) {
+    if let error = error as? DeviceSessionError, error == .datAppOnTheGlassesUpdateRequired {
+      pendingUpdate = .glassesApp
+    }
+    report(Self.describe(error))
   }
 
   private func report(_ message: String) {
@@ -254,7 +289,7 @@ final class GlassesManager: ObservableObject {
         guard let self, !Task.isCancelled, self.session === session else { return }
         // A compatibility warning only; the session carries on (SDK changelog).
         if error == .dwaOutOfStuRange { continue }
-        self.report(Self.describe(error))
+        self.note(error)
       }
     }
   }
@@ -311,7 +346,7 @@ final class GlassesManager: ObservableObject {
     case .notRegistered:
       text = "O app não está conectado aos óculos pelo Meta AI."
     case .datAppOnTheGlassesUpdateRequired:
-      text = "Os óculos precisam de uma atualização pelo app Meta AI."
+      text = "O módulo de apps dos óculos precisa de uma atualização. Toque em Atualizar para abrir no Meta AI."
     case .insufficientSDKVersion:
       text = "Esta versão do Eyezard ficou velha para os óculos. Precisa de um build novo."
     case .thermalCritical, .thermalEmergency:
