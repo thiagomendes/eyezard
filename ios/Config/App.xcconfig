@@ -1,0 +1,22 @@
+// Shared build settings for Eyezard.
+//
+// Values that differ per developer (team, bundle id, Meta ids, backend host and
+// app secret) live in Secrets.xcconfig, which is git-ignored. CI writes it from
+// GitHub Secrets (see scripts/write-secrets-xcconfig.sh). Locally, copy
+// Secrets.example.xcconfig to Secrets.xcconfig and fill it in.
+
+MARKETING_VERSION = 0.1.0
+CURRENT_PROJECT_VERSION = 1
+
+EYEZARD_BUNDLE_ID = dev.tmdevlab.eyezard
+DEVELOPMENT_TEAM =
+
+// Empty Meta ids put the Wearables SDK in Developer Mode (no attestation).
+META_APP_ID =
+CLIENT_TOKEN =
+
+// Host only, without https:// (xcconfig treats // as a comment).
+EYEZARD_BACKEND_HOST =
+EYEZARD_APP_SECRET =
+
+#include? "Secrets.xcconfig"

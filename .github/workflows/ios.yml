@@ -1,0 +1,176 @@
+name: iOS
+
+# Builds the app for the simulator on every change, with no signing and no
+# secrets. On main (or when run by hand) it also archives, signs with the
+# App Store Connect API key and uploads the build to TestFlight.
+
+on:
+  push:
+    branches: [main]
+    paths: ["ios/**", ".github/workflows/ios.yml"]
+  pull_request:
+    paths: ["ios/**", ".github/workflows/ios.yml"]
+  workflow_dispatch:
+
+concurrency:
+  group: ios-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build (simulator)
+    runs-on: macos-26
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: ios
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: latest-stable
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate project
+        run: |
+          ./scripts/write-secrets-xcconfig.sh
+          xcodegen generate
+
+      - name: Build
+        run: |
+          set -o pipefail
+          xcodebuild build \
+            -project Eyezard.xcodeproj \
+            -scheme Eyezard \
+            -configuration Debug \
+            -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath "$RUNNER_TEMP/dd" \
+            CODE_SIGNING_ALLOWED=NO \
+            | tee "$RUNNER_TEMP/build.log" | grep -E "error:|warning: .*deprecated|BUILD (SUCCEEDED|FAILED)" || true
+          grep -q "BUILD SUCCEEDED" "$RUNNER_TEMP/build.log"
+
+      - name: Upload build log
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: ${{ runner.temp }}/build.log
+
+  testflight:
+    name: TestFlight
+    needs: build
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: macos-26
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: ios
+    env:
+      ASC_KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
+      ASC_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
+      ASC_KEY_P8: ${{ secrets.APP_STORE_CONNECT_KEY_P8 }}
+      DEVELOPMENT_TEAM: ${{ secrets.APPLE_TEAM_ID }}
+      EYEZARD_BUNDLE_ID: ${{ vars.EYEZARD_BUNDLE_ID }}
+      META_APP_ID: ${{ secrets.META_APP_ID }}
+      CLIENT_TOKEN: ${{ secrets.META_CLIENT_TOKEN }}
+      EYEZARD_BACKEND_HOST: ${{ secrets.EYEZARD_BACKEND_HOST }}
+      EYEZARD_APP_SECRET: ${{ secrets.EYEZARD_APP_SECRET }}
+    steps:
+      - name: Check secrets
+        id: check
+        working-directory: .
+        run: |
+          missing=""
+          for name in ASC_KEY_ID ASC_ISSUER_ID ASC_KEY_P8 DEVELOPMENT_TEAM; do
+            if [ -z "${!name}" ]; then missing="$missing $name"; fi
+          done
+          if [ -n "$missing" ]; then
+            echo "::warning::TestFlight upload skipped. Missing secrets:$missing (see SETUP.md)."
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/checkout@v4
+        if: steps.check.outputs.ready == 'true'
+
+      - uses: maxim-lobanov/setup-xcode@v1
+        if: steps.check.outputs.ready == 'true'
+        with:
+          xcode-version: latest-stable
+
+      - name: Install XcodeGen
+        if: steps.check.outputs.ready == 'true'
+        run: brew install xcodegen
+
+      - name: Prepare signing key and config
+        if: steps.check.outputs.ready == 'true'
+        run: |
+          umask 077
+          KEY_PATH="$RUNNER_TEMP/AuthKey.p8"
+          if printf '%s' "$ASC_KEY_P8" | grep -q "BEGIN PRIVATE KEY"; then
+            printf '%s\n' "$ASC_KEY_P8" > "$KEY_PATH"
+          else
+            printf '%s' "$ASC_KEY_P8" | base64 --decode > "$KEY_PATH"
+          fi
+          echo "KEY_PATH=$KEY_PATH" >> "$GITHUB_ENV"
+          ./scripts/write-secrets-xcconfig.sh
+          sed "s/__TEAM_ID__/$DEVELOPMENT_TEAM/" Config/ExportOptions.plist > "$RUNNER_TEMP/ExportOptions.plist"
+          xcodegen generate
+
+      - name: Archive
+        if: steps.check.outputs.ready == 'true'
+        run: |
+          set -o pipefail
+          BUILD_NUMBER=$(( ${{ github.run_number }} + 100 ))
+          echo "Build number: $BUILD_NUMBER"
+          xcodebuild archive \
+            -project Eyezard.xcodeproj \
+            -scheme Eyezard \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -archivePath "$RUNNER_TEMP/Eyezard.xcarchive" \
+            -derivedDataPath "$RUNNER_TEMP/dd" \
+            -allowProvisioningUpdates \
+            -authenticationKeyPath "$KEY_PATH" \
+            -authenticationKeyID "$ASC_KEY_ID" \
+            -authenticationKeyIssuerID "$ASC_ISSUER_ID" \
+            CURRENT_PROJECT_VERSION="$BUILD_NUMBER" \
+            | tee "$RUNNER_TEMP/archive.log" | grep -E "error:|ARCHIVE (SUCCEEDED|FAILED)" || true
+          grep -q "ARCHIVE SUCCEEDED" "$RUNNER_TEMP/archive.log"
+
+      - name: Upload to TestFlight
+        if: steps.check.outputs.ready == 'true'
+        run: |
+          set -o pipefail
+          xcodebuild -exportArchive \
+            -archivePath "$RUNNER_TEMP/Eyezard.xcarchive" \
+            -exportOptionsPlist "$RUNNER_TEMP/ExportOptions.plist" \
+            -exportPath "$RUNNER_TEMP/export" \
+            -allowProvisioningUpdates \
+            -authenticationKeyPath "$KEY_PATH" \
+            -authenticationKeyID "$ASC_KEY_ID" \
+            -authenticationKeyIssuerID "$ASC_ISSUER_ID" \
+            | tee "$RUNNER_TEMP/export.log" | grep -E "error:|EXPORT (SUCCEEDED|FAILED)|Upload|uploaded" || true
+          grep -q "EXPORT SUCCEEDED" "$RUNNER_TEMP/export.log"
+
+      # Logs stay on the runner: as artifacts they would skip GitHub's secret masking.
+      - name: Show errors
+        if: failure() && steps.check.outputs.ready == 'true'
+        run: |
+          for f in "$RUNNER_TEMP/archive.log" "$RUNNER_TEMP/export.log"; do
+            [ -f "$f" ] || continue
+            echo "== $(basename "$f")"
+            grep -iE "error|failed|provisioning|signing|certificate" "$f" | tail -80 || true
+          done
+
+      - name: Remove signing key
+        if: always()
+        run: rm -f "$RUNNER_TEMP/AuthKey.p8" ios/Config/Secrets.xcconfig 2>/dev/null || true
+        working-directory: .

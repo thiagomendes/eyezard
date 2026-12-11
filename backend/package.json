@@ -1,0 +1,16 @@
+{
+  "name": "eyezard-token-service",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Mints short-lived OpenAI Realtime client secrets for the Eyezard iOS app.",
+  "type": "module",
+  "main": "src/server.js",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "node src/server.js",
+    "test": "node --test test/*.test.js"
+  },
+  "license": "UNLICENSED"
+}
