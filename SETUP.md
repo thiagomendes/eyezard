@@ -151,7 +151,13 @@ Nesse caminho, ignore `AZURE_WEBAPP_PUBLISH_PROFILE`, `AZURE_WEBAPP_NAME` e `AZU
 Há dois caminhos. Para a POC, o primeiro basta.
 
 ### 4.1 Modo desenvolvedor (mais rápido)
-No app **Meta AI** do iPhone: **Configurações** > seus óculos > **Modo de desenvolvedor**: ligue. Deixe `META_APP_ID` e `META_CLIENT_TOKEN` vazios. O SDK pula a verificação do app.
+Desde 9/12/2026 a Meta exige conta de desenvolvedor verificada para liberar o modo desenvolvedor.
+
+1. Crie a conta no [Wearables Developer Center](https://wearables.developer.meta.com/) e faça a verificação de identidade (documento com foto e selfie).
+2. Em **Team** > **Members**, toque em **Connect** na sua linha, informe o e-mail da conta Meta que você usa no app Meta AI, gere o link e aceite entrando com essa conta.
+3. No app **Meta AI**: **Configurações** > **Informações do app**, toque **cinco vezes** no número da versão. Ligue **Modo de desenvolvedor** e confirme.
+
+Deixe `META_APP_ID` e `META_CLIENT_TOKEN` vazios. O SDK pula a verificação do app. Se a chave desligar depois de uma atualização dos óculos, ligue de novo.
 
 ### 4.2 Registro oficial (opcional)
 No [Wearables Developer Center](https://wearables.developer.meta.com/): crie o projeto do app iOS com o mesmo Bundle ID e Team ID, peça a permissão de **câmera** e copie o **App ID** e o **Client Token** para os secrets `META_APP_ID` e `META_CLIENT_TOKEN`. Nesse modo você também precisa estar num release channel do app como testador.
