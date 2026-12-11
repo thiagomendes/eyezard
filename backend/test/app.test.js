@@ -36,7 +36,7 @@ test("health reports configuration without revealing secrets", async () => {
     const res = await fetch(`${base}/health`);
     assert.equal(res.status, 200);
     const body = await res.json();
-    assert.deepEqual(body, { ok: true, configured: true });
+    assert.deepEqual(body, { ok: true, configured: true, provider: "openai" });
   });
 });
 
@@ -122,4 +122,65 @@ test("transcription can be turned off", () => {
   const cfg = loadConfig({ TRANSCRIBE_MODEL: "off" });
   const body = buildSessionConfig(cfg, { model: "gpt-realtime-2.1-mini", voice: "marin" });
   assert.equal(body.session.audio.input.transcription, undefined);
+});
+
+function azureConfig(env = {}) {
+  return loadConfig({
+    REALTIME_PROVIDER: "azure",
+    AZURE_OPENAI_ENDPOINT: "https://eyezard-ai.openai.azure.com/openai/v1/",
+    AZURE_OPENAI_API_KEY: "az-test",
+    EYEZARD_APP_SECRET: "s3cret",
+    ...env,
+  });
+}
+
+test("azure provider mints against the resource with the deployment name", async () => {
+  const calls = [];
+  const config = azureConfig({ AZURE_DEPLOYMENT_FULL: "realtime-full" });
+  await withServer(config, okFetch(calls), async (base) => {
+    const res = await fetch(`${base}/api/token`, {
+      method: "POST",
+      headers: { "x-eyezard-key": "s3cret", "content-type": "application/json" },
+      body: JSON.stringify({ model: "gpt-realtime-2.1" }),
+    });
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.equal(body.calls_url, "https://eyezard-ai.openai.azure.com/openai/v1/realtime/calls");
+    assert.equal(body.model, "gpt-realtime-2.1");
+    assert.equal(body.provider, "azure");
+  });
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url, "https://eyezard-ai.openai.azure.com/openai/v1/realtime/client_secrets");
+  assert.equal(calls[0].init.headers["api-key"], "az-test");
+  assert.equal(calls[0].init.headers.authorization, undefined);
+  const sent = JSON.parse(calls[0].init.body);
+  assert.equal(sent.session.model, "realtime-full");
+  assert.equal(sent.expires_after, undefined);
+  assert.equal(sent.session.audio.input.transcription, undefined);
+});
+
+test("azure provider is not configured without endpoint and key", async () => {
+  const config = azureConfig({ AZURE_OPENAI_API_KEY: "" });
+  await withServer(config, okFetch([]), async (base) => {
+    const health = await (await fetch(`${base}/health`)).json();
+    assert.equal(health.configured, false);
+    const res = await fetch(`${base}/api/token`, {
+      method: "POST",
+      headers: { "x-eyezard-key": "s3cret" },
+    });
+    assert.equal(res.status, 503);
+  });
+  assert.equal(azureConfig({ AZURE_OPENAI_ENDPOINT: "http://insecure.example" }).azureEndpoint, "");
+});
+
+test("openai provider returns the openai calls url", async () => {
+  await withServer(baseConfig(), okFetch([]), async (base) => {
+    const res = await fetch(`${base}/api/token`, {
+      method: "POST",
+      headers: { "x-eyezard-key": "s3cret" },
+    });
+    const body = await res.json();
+    assert.equal(body.calls_url, "https://api.openai.com/v1/realtime/calls");
+    assert.equal(body.provider, "openai");
+  });
 });

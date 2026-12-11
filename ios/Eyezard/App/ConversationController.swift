@@ -67,7 +67,7 @@ final class ConversationController: ObservableObject {
       let token = try await TokenService(url: url, appSecret: settings.appSecret)
         .fetchToken(model: settings.model, voice: settings.voice)
       activeModel = token.model
-      try await client.connect(clientSecret: token.value)
+      try await client.connect(clientSecret: token.value, callsURL: token.callsURL)
       configureSession()
       glasses.startSession()
       route = RealtimeClient.currentRouteDescription

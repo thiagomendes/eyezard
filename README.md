@@ -11,6 +11,7 @@ Ray-Ban Meta ──Bluetooth HFP──▶ iPhone (Eyezard) ──WebRTC──▶
 - **iOS app** (`ios/`, SwiftUI): uses Meta's [Wearables Device Access Toolkit](https://github.com/facebook/meta-wearables-dat-ios) 1.1.1 for registration, the device session and camera photos. Audio flows through the glasses' Bluetooth HFP mic and speakers into a WebRTC call with OpenAI.
 - **Token service** (`backend/`, Node 22, no dependencies): mints short-lived Realtime client secrets. The OpenAI API key lives only in Azure. The app authenticates with a shared secret.
 - **Model**: `gpt-realtime-2.1-mini` by default, `gpt-realtime-2.1` selectable in the app.
+- **Provider**: OpenAI directly by default. Set `REALTIME_PROVIDER=azure` on the backend to run the same models from an Azure OpenAI / Foundry deployment instead.
 
 ## How it behaves
 

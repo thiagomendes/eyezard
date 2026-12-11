@@ -12,13 +12,15 @@ enum RealtimeError: LocalizedError {
   case dataChannel
   case sdp(String)
   case http(Int, String)
+  case untrustedEndpoint
 
   var errorDescription: String? {
     switch self {
     case .peerConnection: return "Não consegui criar a conexão WebRTC."
     case .dataChannel: return "Não consegui abrir o canal de eventos."
     case .sdp(let detail): return "Falha na negociação WebRTC: \(detail)"
-    case .http(let code, let body): return "A OpenAI recusou a conexão (\(code)): \(body)"
+    case .http(let code, let body): return "O serviço de voz recusou a conexão (\(code)): \(body)"
+    case .untrustedEndpoint: return "O backend indicou um endereço de voz desconhecido."
     }
   }
 }
@@ -37,7 +39,18 @@ final class RealtimeClient: NSObject {
     case failed(String)
   }
 
-  static let callsURL = URL(string: "https://api.openai.com/v1/realtime/calls")!
+  static let defaultCallsURL = URL(string: "https://api.openai.com/v1/realtime/calls")!
+
+  /// The ephemeral key goes only to OpenAI or to an Azure OpenAI / Foundry
+  /// resource, whatever the backend says.
+  static func isTrustedCallsURL(_ url: URL) -> Bool {
+    guard url.scheme == "https", let host = url.host?.lowercased() else { return false }
+    if host == "api.openai.com" { return true }
+    let azureSuffixes = [".openai.azure.com", ".services.ai.azure.com", ".cognitiveservices.azure.com"]
+    return azureSuffixes.contains { host.hasSuffix($0) }
+  }
+
+  private var callsURL = RealtimeClient.defaultCallsURL
 
   private static let factory: RTCPeerConnectionFactory = {
     RTCInitializeSSL()
@@ -68,8 +81,14 @@ final class RealtimeClient: NSObject {
 
   // MARK: - Connect / close
 
-  func connect(clientSecret: String) async throws {
+  func connect(clientSecret: String, callsURL: URL? = nil) async throws {
     close()
+    if let callsURL {
+      guard Self.isTrustedCallsURL(callsURL) else { throw RealtimeError.untrustedEndpoint }
+      self.callsURL = callsURL
+    } else {
+      self.callsURL = Self.defaultCallsURL
+    }
     state = .connecting
     Self.configureAudioSession()
 
@@ -250,7 +269,7 @@ final class RealtimeClient: NSObject {
   }
 
   private func postOffer(_ sdp: String, clientSecret: String) async throws -> String {
-    var request = URLRequest(url: Self.callsURL, timeoutInterval: 20)
+    var request = URLRequest(url: callsURL, timeoutInterval: 20)
     request.httpMethod = "POST"
     request.setValue("Bearer \(clientSecret)", forHTTPHeaderField: "Authorization")
     request.setValue("application/sdp", forHTTPHeaderField: "Content-Type")

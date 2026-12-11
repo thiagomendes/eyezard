@@ -1,5 +1,5 @@
 import { timingSafeEqual, createHash } from "node:crypto";
-import { ALLOWED_MODELS, ALLOWED_VOICES } from "./config.js";
+import { ALLOWED_MODELS, ALLOWED_VOICES, providerTarget } from "./config.js";
 
 const MAX_BODY_BYTES = 4 * 1024;
 
@@ -63,9 +63,11 @@ export function createRateLimiter(limitPerMinute, now = () => Date.now()) {
 }
 
 export function buildSessionConfig(config, { model, voice }) {
+  const isAzure = config.provider === "azure";
   const session = {
     type: "realtime",
-    model,
+    // Azure wants the deployment name here, OpenAI the model name.
+    model: isAzure ? config.azureDeployments[model] : model,
     instructions: config.instructions,
     audio: {
       input: {
@@ -81,6 +83,9 @@ export function buildSessionConfig(config, { model, voice }) {
       language: config.transcribeLanguage,
     };
   }
+  // Azure's docs only show `session` in this request, so the TTL is sent to
+  // OpenAI alone (Azure keeps its own default).
+  if (isAzure) return { session };
   return {
     expires_after: { anchor: "created_at", seconds: config.tokenTtlSeconds },
     session,
@@ -96,7 +101,8 @@ export function createHandler(config, { fetchImpl = globalThis.fetch, log = cons
     if (req.method === "GET" && (url.pathname === "/" || url.pathname === "/health")) {
       return sendJson(res, 200, {
         ok: true,
-        configured: Boolean(config.openaiApiKey && config.appSecret),
+        configured: Boolean(providerTarget(config) && config.appSecret),
+        provider: config.provider,
       });
     }
 
@@ -107,7 +113,8 @@ export function createHandler(config, { fetchImpl = globalThis.fetch, log = cons
       res.setHeader("allow", "POST");
       return sendJson(res, 405, { error: "method_not_allowed" });
     }
-    if (!config.openaiApiKey || !config.appSecret) {
+    const target = providerTarget(config);
+    if (!target || !config.appSecret) {
       return sendJson(res, 503, { error: "not_configured" });
     }
     if (!secretMatches(req.headers["x-eyezard-key"], config.appSecret)) {
@@ -135,12 +142,9 @@ export function createHandler(config, { fetchImpl = globalThis.fetch, log = cons
 
     let upstream;
     try {
-      upstream = await fetchImpl(`${config.openaiBaseUrl}/realtime/client_secrets`, {
+      upstream = await fetchImpl(target.clientSecretsUrl, {
         method: "POST",
-        headers: {
-          authorization: `Bearer ${config.openaiApiKey}`,
-          "content-type": "application/json",
-        },
+        headers: { ...target.headers, "content-type": "application/json" },
         body: JSON.stringify(buildSessionConfig(config, { model, voice })),
         signal: AbortSignal.timeout(15_000),
       });
@@ -157,7 +161,7 @@ export function createHandler(config, { fetchImpl = globalThis.fetch, log = cons
     }
 
     if (!upstream.ok || !data || typeof data.value !== "string") {
-      // Log OpenAI's error message (never the key) so failures are debuggable
+      // Log the provider's error message (never the key) so failures are debuggable
       // from the App Service log stream.
       const message = data?.error?.message ?? "no body";
       log.error(`[token] upstream ${upstream.status}: ${message}`);
@@ -169,6 +173,8 @@ export function createHandler(config, { fetchImpl = globalThis.fetch, log = cons
       expires_at: data.expires_at,
       model,
       voice,
+      provider: config.provider,
+      calls_url: target.callsUrl,
     });
   };
 }

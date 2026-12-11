@@ -1,6 +1,11 @@
 // Runtime configuration, read from environment variables (Azure App Settings).
 // Nothing here has a secret default: the service refuses to mint tokens until
-// OPENAI_API_KEY and EYEZARD_APP_SECRET are set.
+// the provider's key and EYEZARD_APP_SECRET are set.
+//
+// REALTIME_PROVIDER picks where the model runs:
+//   openai (default): OpenAI directly, with OPENAI_API_KEY.
+//   azure: an Azure OpenAI / Foundry resource, with AZURE_OPENAI_ENDPOINT and
+//          AZURE_OPENAI_API_KEY. Model names map to deployment names.
 
 export const ALLOWED_MODELS = ["gpt-realtime-2.1-mini", "gpt-realtime-2.1"];
 export const ALLOWED_VOICES = [
@@ -24,20 +29,58 @@ function intFromEnv(name, fallback, min, max) {
   return Math.min(max, Math.max(min, n));
 }
 
+function cleanEndpoint(raw) {
+  if (!raw) return "";
+  const trimmed = raw.trim().replace(/\/+$/, "").replace(/\/openai(\/v1)?$/, "");
+  return trimmed.startsWith("https://") ? trimmed : "";
+}
+
 export function loadConfig(env = process.env) {
+  const provider = env.REALTIME_PROVIDER === "azure" ? "azure" : "openai";
   const defaultModel = ALLOWED_MODELS.includes(env.DEFAULT_MODEL) ? env.DEFAULT_MODEL : ALLOWED_MODELS[0];
   const defaultVoice = ALLOWED_VOICES.includes(env.DEFAULT_VOICE) ? env.DEFAULT_VOICE : "marin";
+  // On Azure, transcription needs its own deployment, so it stays off unless
+  // TRANSCRIBE_MODEL names one.
+  const transcribeDefault = provider === "azure" ? "off" : "gpt-4o-mini-transcribe";
+  const transcribeRaw = env.TRANSCRIBE_MODEL || transcribeDefault;
   return {
+    provider,
     port: Number.parseInt(env.PORT || "8080", 10),
     openaiApiKey: env.OPENAI_API_KEY || "",
     openaiBaseUrl: (env.OPENAI_BASE_URL || "https://api.openai.com/v1").replace(/\/+$/, ""),
+    azureEndpoint: cleanEndpoint(env.AZURE_OPENAI_ENDPOINT),
+    azureApiKey: env.AZURE_OPENAI_API_KEY || "",
+    azureDeployments: {
+      "gpt-realtime-2.1-mini": env.AZURE_DEPLOYMENT_MINI || "gpt-realtime-2.1-mini",
+      "gpt-realtime-2.1": env.AZURE_DEPLOYMENT_FULL || "gpt-realtime-2.1",
+    },
     appSecret: env.EYEZARD_APP_SECRET || "",
     defaultModel,
     defaultVoice,
     instructions: env.EYEZARD_INSTRUCTIONS || DEFAULT_INSTRUCTIONS,
-    transcribeModel: env.TRANSCRIBE_MODEL === "off" ? null : (env.TRANSCRIBE_MODEL || "gpt-4o-mini-transcribe"),
+    transcribeModel: transcribeRaw === "off" ? null : transcribeRaw,
     transcribeLanguage: env.TRANSCRIBE_LANGUAGE || "pt",
     tokenTtlSeconds: intFromEnv("TOKEN_TTL_SECONDS", 120, 10, 7200),
     rateLimitPerMinute: intFromEnv("RATE_LIMIT_PER_MINUTE", 20, 1, 1000),
+  };
+}
+
+// Where the token is minted, which key signs the request, and where the phone
+// sends its WebRTC offer. Returns null while the provider is not configured.
+export function providerTarget(config) {
+  if (config.provider === "azure") {
+    if (!config.azureEndpoint || !config.azureApiKey) return null;
+    const base = `${config.azureEndpoint}/openai/v1`;
+    return {
+      clientSecretsUrl: `${base}/realtime/client_secrets`,
+      callsUrl: `${base}/realtime/calls`,
+      headers: { "api-key": config.azureApiKey },
+    };
+  }
+  if (!config.openaiApiKey) return null;
+  return {
+    clientSecretsUrl: `${config.openaiBaseUrl}/realtime/client_secrets`,
+    callsUrl: `${config.openaiBaseUrl}/realtime/calls`,
+    headers: { authorization: `Bearer ${config.openaiApiKey}` },
   };
 }

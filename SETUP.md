@@ -8,7 +8,7 @@ Resumo do que você vai juntar:
 | --- | --- | --- |
 | Apple Developer | Team ID | secret `APPLE_TEAM_ID` |
 | App Store Connect | API key (.p8, Key ID, Issuer ID) | secrets `APP_STORE_CONNECT_*` |
-| OpenAI | API key | só na Azure (`OPENAI_API_KEY`) |
+| OpenAI **ou** Azure OpenAI | API key | só no Web App da Azure |
 | Você gera | segredo do app | Azure (`EYEZARD_APP_SECRET`) e secret `EYEZARD_APP_SECRET` |
 | Azure | publish profile e domínio | secrets `AZURE_WEBAPP_PUBLISH_PROFILE`, `EYEZARD_BACKEND_HOST` |
 | Meta (opcional) | App ID e Client Token | secrets `META_APP_ID`, `META_CLIENT_TOKEN` |
@@ -54,6 +54,30 @@ Depois do primeiro upload: **TestFlight** > **Testes internos** > crie um grupo 
 
 [platform.openai.com/api-keys](https://platform.openai.com/api-keys) > **Create new secret key** (de preferência num projeto só para o Eyezard, para acompanhar o gasto). Ela vai **só** na Azure, no passo 3.3. Nunca no GitHub nem no app.
 
+### 2.1 Alternativa: rodar o modelo na Azure (usa seus créditos)
+
+Os mesmos modelos (`gpt-realtime-2.1-mini` e `gpt-realtime-2.1`) existem no Azure OpenAI, dentro do Microsoft Foundry, com a mesma API WebRTC. O código já suporta os dois: é só trocar a configuração do backend. Nesse caso você não precisa da chave da OpenAI.
+
+1. [ai.azure.com](https://ai.azure.com) > crie um recurso Foundry (ou Azure OpenAI) numa região que tenha os modelos realtime em **Global Standard**. **East US 2** e **Sweden Central** são as que a Microsoft costuma citar. Pode ficar em grupo de recursos `eyezard-rg`.
+2. Em **Modelos** > **Implantar modelo**, implante `gpt-realtime-2.1-mini` como **Global Standard**, com o nome de implantação igual ao do modelo. Se quiser o modelo maior também, implante `gpt-realtime-2.1`.
+3. Na página do recurso, copie o **endpoint** (`https://<nome>.openai.azure.com`) e uma das **chaves**.
+4. No passo 3.3, em vez de `OPENAI_API_KEY`, use:
+
+| Nome | Valor |
+| --- | --- |
+| `REALTIME_PROVIDER` | `azure` |
+| `AZURE_OPENAI_ENDPOINT` | o endpoint do recurso |
+| `AZURE_OPENAI_API_KEY` | a chave do recurso |
+| `AZURE_DEPLOYMENT_MINI` | opcional, se a implantação do mini tiver outro nome |
+| `AZURE_DEPLOYMENT_FULL` | opcional, se a implantação do 2.1 tiver outro nome |
+
+Nada muda no app nem no GitHub: o backend devolve para o app o endereço certo da conexão.
+
+Diferenças:
+- A transcrição do que você fala (o texto que aparece na tela) fica desligada na Azure, porque exige outra implantação. A conversa por voz não depende dela.
+- Confira em **Cost Management** se o seu tipo de crédito cobre modelos do Foundry. Alguns créditos de assinatura têm restrições.
+- O realtime tem cota própria na Azure. Se a implantação reclamar de cota, peça aumento na própria tela de implantação.
+
 ---
 
 ## 3. Azure
@@ -83,7 +107,7 @@ No Web App > **Configurações** > **Variáveis de ambiente** > **Configuraçõe
 
 | Nome | Valor |
 | --- | --- |
-| `OPENAI_API_KEY` | a chave do passo 2 |
+| `OPENAI_API_KEY` | a chave do passo 2 (ou as variáveis do 2.1, se for usar a Azure) |
 | `EYEZARD_APP_SECRET` | o valor do passo 3.1 |
 | `DEFAULT_MODEL` | opcional: `gpt-realtime-2.1-mini` (padrão) ou `gpt-realtime-2.1` |
 
@@ -164,7 +188,8 @@ Daí em diante, cada push no `main` que mexe em `ios/` ou `backend/` publica soz
 | `No profiles for ... were found` ou erro de certificado | chave da API sem acesso Admin, ou Bundle ID sem as capabilities do 1.2 |
 | Upload recusado com bundle id desconhecido | o app do passo 1.3 não existe ou usa outro Bundle ID |
 | App mostra "O backend recusou o segredo do app" | `EYEZARD_APP_SECRET` diferente entre Azure e app |
-| App mostra "backend está sem a chave da OpenAI" | faltou `OPENAI_API_KEY` na Azure |
+| App mostra "backend está sem a chave da OpenAI ou da Azure" | faltou `OPENAI_API_KEY`, ou `AZURE_OPENAI_ENDPOINT`/`AZURE_OPENAI_API_KEY` com `REALTIME_PROVIDER=azure` |
+| "O serviço de voz recusou a conexão" com `OperationNotSupported` | a implantação não é de um modelo realtime, ou o nome não bate com `AZURE_DEPLOYMENT_*` |
 | Áudio sai pelo iPhone e não pelos óculos | os óculos não estão conectados como fone Bluetooth; confira em Ajustes > Bluetooth |
 | "Olhar" diz que a câmera não foi liberada | toque em **Câmera** no app para autorizar pelo Meta AI |
 | Logs do backend | Azure > Web App > **Fluxo de log** |

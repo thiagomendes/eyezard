@@ -3,6 +3,14 @@ import Foundation
 struct RealtimeToken: Decodable {
   let value: String
   let model: String
+  /// Where to send the WebRTC offer. The backend sets it because it depends on
+  /// the provider (OpenAI directly or an Azure resource).
+  let callsURL: URL?
+
+  enum CodingKeys: String, CodingKey {
+    case value, model
+    case callsURL = "calls_url"
+  }
 }
 
 enum TokenError: LocalizedError {
@@ -17,7 +25,7 @@ enum TokenError: LocalizedError {
     case .http(401, _):
       return "O backend recusou o segredo do app. Confira se é o mesmo da Azure."
     case .http(503, _):
-      return "O backend está sem a chave da OpenAI ou sem o segredo configurado."
+      return "O backend está sem a chave da OpenAI ou da Azure, ou sem o segredo configurado."
     case .http(let code, let message):
       return "O backend respondeu \(code): \(message)"
     case .badResponse:
