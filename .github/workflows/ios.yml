@@ -1,8 +1,9 @@
 name: iOS
 
-# Builds the app for the simulator on every change, with no signing and no
-# secrets. On main (or when run by hand) it also archives, signs with the
-# App Store Connect API key and uploads the build to TestFlight.
+# Pull requests: simulator build, with no signing and no secrets.
+# main (or run by hand): archive, sign with the App Store Connect API key and
+# upload to TestFlight. The archive compiles the app too, so main uses a single
+# macOS runner, which are often short on capacity.
 
 on:
   push:
@@ -14,7 +15,8 @@ on:
 
 concurrency:
   group: ios-${{ github.ref }}
-  cancel-in-progress: true
+  # Never cancel an upload that is already running on main.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -22,6 +24,7 @@ permissions:
 jobs:
   build:
     name: Build (simulator)
+    if: github.event_name == 'pull_request'
     runs-on: macos-26
     timeout-minutes: 45
     defaults:
@@ -64,7 +67,6 @@ jobs:
 
   testflight:
     name: TestFlight
-    needs: build
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     runs-on: macos-26
     timeout-minutes: 60
