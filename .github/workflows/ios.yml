@@ -87,9 +87,10 @@ jobs:
         working-directory: .
         run: |
           missing=""
-          for name in ASC_KEY_ID ASC_ISSUER_ID ASC_KEY_P8 DEVELOPMENT_TEAM; do
-            if [ -z "${!name}" ]; then missing="$missing $name"; fi
-          done
+          [ -n "$ASC_KEY_ID" ] || missing="$missing APP_STORE_CONNECT_KEY_ID"
+          [ -n "$ASC_ISSUER_ID" ] || missing="$missing APP_STORE_CONNECT_ISSUER_ID"
+          [ -n "$ASC_KEY_P8" ] || missing="$missing APP_STORE_CONNECT_KEY_P8"
+          [ -n "$DEVELOPMENT_TEAM" ] || missing="$missing APPLE_TEAM_ID"
           if [ -n "$missing" ]; then
             echo "::warning::TestFlight upload skipped. Missing secrets:$missing (see SETUP.md)."
             echo "ready=false" >> "$GITHUB_OUTPUT"
