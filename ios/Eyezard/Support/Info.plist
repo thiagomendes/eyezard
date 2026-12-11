@@ -68,6 +68,8 @@
 	<string>O Eyezard usa Bluetooth para se conectar aos seus óculos Meta.</string>
 	<key>NSBluetoothPeripheralUsageDescription</key>
 	<string>O Eyezard usa Bluetooth para se conectar aos seus óculos Meta.</string>
+	<key>NSCameraUsageDescription</key>
+	<string>O Eyezard usa a câmera dos óculos para descrever o que você está vendo. A câmera do iPhone não é usada.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>O Eyezard ouve o microfone dos óculos para conversar com você.</string>
 	<key>NSLocalNetworkUsageDescription</key>
